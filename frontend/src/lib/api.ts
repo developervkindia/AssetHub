@@ -12,9 +12,36 @@ export interface ApiError {
 
 class ApiClient {
   private baseURL: string;
+  private csrfCookieFetched: boolean = false;
 
   constructor(baseURL: string) {
     this.baseURL = baseURL;
+  }
+
+  private async ensureCsrfCookie(): Promise<void> {
+    if (this.csrfCookieFetched) {
+      return;
+    }
+    try {
+      await fetch(`${this.baseURL}/sanctum/csrf-cookie`, {
+        method: 'GET',
+        credentials: 'include',
+      });
+      this.csrfCookieFetched = true;
+    } catch (error) {
+      // Silently fail - will retry on next request
+    }
+  }
+
+  private getCsrfToken(): string | null {
+    const cookies = document.cookie.split(';');
+    for (const cookie of cookies) {
+      const [name, value] = cookie.trim().split('=');
+      if (name === 'XSRF-TOKEN') {
+        return decodeURIComponent(value);
+      }
+    }
+    return null;
   }
 
   private async request<T>(
@@ -22,6 +49,8 @@ class ApiClient {
     options: RequestInit = {}
   ): Promise<T> {
     const url = `${this.baseURL}/api${endpoint}`;
+    const method = options.method || 'GET';
+    const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
     
     const config: RequestInit = {
       ...options,
@@ -32,6 +61,18 @@ class ApiClient {
       },
       credentials: 'include', // Important for Sanctum cookies
     };
+
+    // Fetch CSRF cookie and add token header for state-changing requests
+    if (isStateChanging) {
+      await this.ensureCsrfCookie();
+      const csrfToken = this.getCsrfToken();
+      if (csrfToken) {
+        config.headers = {
+          ...config.headers,
+          'X-XSRF-TOKEN': csrfToken,
+        };
+      }
+    }
 
     try {
       const response = await fetch(url, config);
